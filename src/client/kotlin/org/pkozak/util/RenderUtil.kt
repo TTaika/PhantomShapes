@@ -1,178 +1,206 @@
 package org.pkozak.util
 
-import net.minecraft.client.gl.GlUsage
-import net.minecraft.client.gl.VertexBuffer
-import net.minecraft.client.render.BufferBuilder
-import net.minecraft.client.render.Tessellator
-import net.minecraft.client.render.VertexFormat.DrawMode
-import net.minecraft.client.render.VertexFormats
-import net.minecraft.util.math.Vec3d
-import org.joml.Matrix4f
-import org.pkozak.Options
-import org.pkozak.PhantomShapesClient.logger
-import org.pkozak.PhantomShapesClient.options
+import com.mojang.blaze3d.vertex.PoseStack
+import com.mojang.blaze3d.vertex.VertexConsumer
+import net.minecraft.world.phys.Vec3
 import org.pkozak.shape.Shape
+import kotlin.math.sqrt
 
-class RenderUtil {
-    companion object {
-        /** Responsible for rendering the shapes if no buffers/caches are present or when data has changed and a rerender is necessary. */
-        fun populateShapeBuffer(
-            tessellator: Tessellator,
-            positionMatrix: Matrix4f,
-            drawMode: Options.DrawMode,
-            blocks: List<Vec3d>,
-            shape: Shape,
-            bufferCache: MutableMap<String, VertexBuffer>
-        ) {
-            require(drawMode == Options.DrawMode.EDGES || drawMode == Options.DrawMode.FACES) {
-                "drawMode parameter must be either EDGES or FACES"
-            }
+/**
+ * Emits phantom block geometry straight into a [VertexConsumer].
+ *
+ * Before 1.21.5 this class packed vertices into a cached `VertexBuffer` and drew it with a
+ * hand-bound shader. That whole API is gone -- 26.2 renders through immutable `RenderPipeline`s
+ * and a submit/collect pass, so geometry is now handed to the collector each frame via
+ * `submitCustomGeometry` and the pipeline owns all the blend/depth state.
+ *
+ * All positions are emitted relative to [Shape.pos]; the caller is expected to have translated the
+ * pose stack to the shape origin (camera-relative) beforehand.
+ */
+object RenderUtil {
+    /** Width used for the outline render type. Vanilla block outlines use the same value. */
+    private const val LINE_WIDTH = 2.0f
 
-            if (blocks.isEmpty()) {
-                logger.debug("Shape ${shape.name} passed no blocks to render")
-                return
-            }
+    /**
+     * Emits the six faces of every phantom block as quads.
+     * Expects a POSITION_COLOR / QUADS render type (`RenderTypes.debugQuads()`).
+     */
+    fun emitFaces(
+        pose: PoseStack.Pose,
+        buffer: VertexConsumer,
+        blocks: List<Vec3>,
+        shape: Shape,
+        blockSize: Float,
+        alpha: Float
+    ) {
+        val red = shape.color.red / 255f
+        val green = shape.color.green / 255f
+        val blue = shape.color.blue / 255f
 
-            val buffer = tessellator.begin(
-                if (drawMode == Options.DrawMode.EDGES) DrawMode.DEBUG_LINES else DrawMode.QUADS,
-                VertexFormats.POSITION_COLOR
+        forEachBlockBounds(blocks, shape, blockSize) { x1, y1, z1, x2, y2, z2 ->
+            buildQuad(pose, buffer, red, green, blue, alpha, x1, y1, z1, x2, y2, z2)
+        }
+    }
+
+    /**
+     * Emits the twelve edges of every phantom block as line segments.
+     * Expects a POSITION_COLOR_NORMAL_LINE_WIDTH / LINES render type (`RenderTypes.lines()`),
+     * which is why each vertex carries a segment direction as its normal.
+     */
+    fun emitEdges(
+        pose: PoseStack.Pose,
+        buffer: VertexConsumer,
+        blocks: List<Vec3>,
+        shape: Shape,
+        blockSize: Float,
+        alpha: Float
+    ) {
+        val red = shape.color.red / 255f
+        val green = shape.color.green / 255f
+        val blue = shape.color.blue / 255f
+
+        forEachBlockBounds(blocks, shape, blockSize) { x1, y1, z1, x2, y2, z2 ->
+            buildOutline(pose, buffer, red, green, blue, alpha, x1, y1, z1, x2, y2, z2)
+        }
+    }
+
+    /**
+     * Shared bounds maths: turns each block position into a shape-relative, [blockSize]-scaled box.
+     */
+    private inline fun forEachBlockBounds(
+        blocks: List<Vec3>,
+        shape: Shape,
+        blockSize: Float,
+        emit: (Float, Float, Float, Float, Float, Float) -> Unit
+    ) {
+        val halfSize = 0.5 * blockSize
+
+        for (block in blocks) {
+            val start = block.subtract(shape.pos)
+
+            // Block centre, then grow back out by the configured block size
+            val centerX = start.x + 0.5
+            val centerY = start.y + 0.5
+            val centerZ = start.z + 0.5
+
+            emit(
+                (centerX - halfSize).toFloat(),
+                (centerY - halfSize).toFloat(),
+                (centerZ - halfSize).toFloat(),
+                (centerX + halfSize).toFloat(),
+                (centerY + halfSize).toFloat(),
+                (centerZ + halfSize).toFloat()
             )
+        }
+    }
 
-            val red = shape.color.red.toFloat() / 255
-            val green = shape.color.green.toFloat() / 255
-            val blue = shape.color.blue.toFloat() / 255
+    private fun buildQuad(
+        pose: PoseStack.Pose,
+        buffer: VertexConsumer,
+        red: Float, green: Float, blue: Float, alpha: Float,
+        x1: Float, y1: Float, z1: Float,
+        x2: Float, y2: Float, z2: Float
+    ) {
+        // Top
+        vertex(pose, buffer, x1, y2, z1, red, green, blue, alpha)
+        vertex(pose, buffer, x1, y2, z2, red, green, blue, alpha)
+        vertex(pose, buffer, x2, y2, z2, red, green, blue, alpha)
+        vertex(pose, buffer, x2, y2, z1, red, green, blue, alpha)
 
-            for (block in blocks) {
-                val start = block.subtract(shape.pos)
-                val end = start.add(1.0, 1.0, 1.0)
+        // South
+        vertex(pose, buffer, x1, y1, z2, red, green, blue, alpha)
+        vertex(pose, buffer, x2, y1, z2, red, green, blue, alpha)
+        vertex(pose, buffer, x2, y2, z2, red, green, blue, alpha)
+        vertex(pose, buffer, x1, y2, z2, red, green, blue, alpha)
 
-                // Calculate the block center
-                val centerX = (start.x + end.x) / 2.0
-                val centerY = (start.y + end.y) / 2.0
-                val centerZ = (start.z + end.z) / 2.0
+        // East
+        vertex(pose, buffer, x2, y2, z2, red, green, blue, alpha)
+        vertex(pose, buffer, x2, y1, z2, red, green, blue, alpha)
+        vertex(pose, buffer, x2, y1, z1, red, green, blue, alpha)
+        vertex(pose, buffer, x2, y2, z1, red, green, blue, alpha)
 
-                // Adjust start and end points based on blockSize
-                val halfSize = 0.5 * options.blockSize
-                val x1 = (centerX - halfSize).toFloat()
-                val y1 = (centerY - halfSize).toFloat()
-                val z1 = (centerZ - halfSize).toFloat()
-                val x2 = (centerX + halfSize).toFloat()
-                val y2 = (centerY + halfSize).toFloat()
-                val z2 = (centerZ + halfSize).toFloat()
+        // North
+        vertex(pose, buffer, x2, y2, z1, red, green, blue, alpha)
+        vertex(pose, buffer, x2, y1, z1, red, green, blue, alpha)
+        vertex(pose, buffer, x1, y1, z1, red, green, blue, alpha)
+        vertex(pose, buffer, x1, y2, z1, red, green, blue, alpha)
 
-                if (drawMode == Options.DrawMode.EDGES) {
-                    buildOutline(
-                        buffer, positionMatrix, red, green, blue, options.outlineOpacity, x1, y1, z1, x2, y2, z2
-                    )
-                } else {
-                    buildQuad(
-                        buffer, positionMatrix, red, green, blue, options.fillOpacity, x1, y1, z1, x2, y2, z2
-                    )
-                }
-            }
+        // West
+        vertex(pose, buffer, x1, y2, z1, red, green, blue, alpha)
+        vertex(pose, buffer, x1, y1, z1, red, green, blue, alpha)
+        vertex(pose, buffer, x1, y1, z2, red, green, blue, alpha)
+        vertex(pose, buffer, x1, y2, z2, red, green, blue, alpha)
 
-            // If we are re-rendering, make a new static buffer, if we are reordering re-use the old one
-            val vertexBuffer = if (shape.shouldRerender || !bufferCache.containsKey(shape.name)) {
-                val vbo = VertexBuffer(GlUsage.STATIC_WRITE)
-                bufferCache[shape.name] = vbo
-                vbo
-            } else {
-                bufferCache[shape.name]!!
-            }
+        // Bottom
+        vertex(pose, buffer, x1, y1, z1, red, green, blue, alpha)
+        vertex(pose, buffer, x2, y1, z1, red, green, blue, alpha)
+        vertex(pose, buffer, x2, y1, z2, red, green, blue, alpha)
+        vertex(pose, buffer, x1, y1, z2, red, green, blue, alpha)
+    }
 
-            vertexBuffer.bind()
-            vertexBuffer.upload(buffer.end())
-            VertexBuffer.unbind()
+    private fun buildOutline(
+        pose: PoseStack.Pose,
+        buffer: VertexConsumer,
+        red: Float, green: Float, blue: Float, alpha: Float,
+        x1: Float, y1: Float, z1: Float,
+        x2: Float, y2: Float, z2: Float
+    ) {
+        // Bottom face ring
+        line(pose, buffer, x1, y1, z1, x1, y1, z2, red, green, blue, alpha)
+        line(pose, buffer, x1, y1, z2, x2, y1, z2, red, green, blue, alpha)
+        line(pose, buffer, x2, y1, z2, x2, y1, z1, red, green, blue, alpha)
+        line(pose, buffer, x2, y1, z1, x1, y1, z1, red, green, blue, alpha)
+
+        // Top face ring
+        line(pose, buffer, x1, y2, z1, x1, y2, z2, red, green, blue, alpha)
+        line(pose, buffer, x1, y2, z2, x2, y2, z2, red, green, blue, alpha)
+        line(pose, buffer, x2, y2, z2, x2, y2, z1, red, green, blue, alpha)
+        line(pose, buffer, x2, y2, z1, x1, y2, z1, red, green, blue, alpha)
+
+        // Verticals
+        line(pose, buffer, x1, y1, z1, x1, y2, z1, red, green, blue, alpha)
+        line(pose, buffer, x2, y1, z1, x2, y2, z1, red, green, blue, alpha)
+        line(pose, buffer, x2, y1, z2, x2, y2, z2, red, green, blue, alpha)
+        line(pose, buffer, x1, y1, z2, x1, y2, z2, red, green, blue, alpha)
+    }
+
+    private fun vertex(
+        pose: PoseStack.Pose,
+        buffer: VertexConsumer,
+        x: Float, y: Float, z: Float,
+        red: Float, green: Float, blue: Float, alpha: Float
+    ) {
+        buffer.addVertex(pose, x, y, z).setColor(red, green, blue, alpha)
+    }
+
+    /**
+     * The lines render type wants a direction vector per vertex, so each segment carries its own
+     * normalised direction rather than a face normal.
+     */
+    private fun line(
+        pose: PoseStack.Pose,
+        buffer: VertexConsumer,
+        x1: Float, y1: Float, z1: Float,
+        x2: Float, y2: Float, z2: Float,
+        red: Float, green: Float, blue: Float, alpha: Float
+    ) {
+        var nx = x2 - x1
+        var ny = y2 - y1
+        var nz = z2 - z1
+        val length = sqrt(nx * nx + ny * ny + nz * nz)
+        if (length != 0.0f) {
+            nx /= length
+            ny /= length
+            nz /= length
         }
 
-        private fun buildQuad(
-            buffer: BufferBuilder,
-            matrix: Matrix4f,
-            red: Float,
-            green: Float,
-            blue: Float,
-            alpha: Float,
-            x1: Float,
-            y1: Float,
-            z1: Float,
-            x2: Float,
-            y2: Float,
-            z2: Float
-        ) {
-            buffer.vertex(matrix, x1, y2, z1).color(red, green, blue, alpha)
-            buffer.vertex(matrix, x1, y2, z2).color(red, green, blue, alpha)
-            buffer.vertex(matrix, x2, y2, z2).color(red, green, blue, alpha)
-            buffer.vertex(matrix, x2, y2, z1).color(red, green, blue, alpha)
-
-            buffer.vertex(matrix, x1, y1, z2).color(red, green, blue, alpha)
-            buffer.vertex(matrix, x2, y1, z2).color(red, green, blue, alpha)
-            buffer.vertex(matrix, x2, y2, z2).color(red, green, blue, alpha)
-            buffer.vertex(matrix, x1, y2, z2).color(red, green, blue, alpha)
-
-            buffer.vertex(matrix, x2, y2, z2).color(red, green, blue, alpha)
-            buffer.vertex(matrix, x2, y1, z2).color(red, green, blue, alpha)
-            buffer.vertex(matrix, x2, y1, z1).color(red, green, blue, alpha)
-            buffer.vertex(matrix, x2, y2, z1).color(red, green, blue, alpha)
-
-            buffer.vertex(matrix, x2, y2, z1).color(red, green, blue, alpha)
-            buffer.vertex(matrix, x2, y1, z1).color(red, green, blue, alpha)
-            buffer.vertex(matrix, x1, y1, z1).color(red, green, blue, alpha)
-            buffer.vertex(matrix, x1, y2, z1).color(red, green, blue, alpha)
-
-            buffer.vertex(matrix, x1, y2, z1).color(red, green, blue, alpha)
-            buffer.vertex(matrix, x1, y1, z1).color(red, green, blue, alpha)
-            buffer.vertex(matrix, x1, y1, z2).color(red, green, blue, alpha)
-            buffer.vertex(matrix, x1, y2, z2).color(red, green, blue, alpha)
-
-            buffer.vertex(matrix, x1, y1, z1).color(red, green, blue, alpha)
-            buffer.vertex(matrix, x2, y1, z1).color(red, green, blue, alpha)
-            buffer.vertex(matrix, x2, y1, z2).color(red, green, blue, alpha)
-            buffer.vertex(matrix, x1, y1, z2).color(red, green, blue, alpha)
-        }
-
-        private fun buildOutline(
-            buffer: BufferBuilder,
-            rotatedMatrix: Matrix4f,
-            red: Float,
-            green: Float,
-            blue: Float,
-            alpha: Float,
-            x1: Float,
-            y1: Float,
-            z1: Float,
-            x2: Float,
-            y2: Float,
-            z2: Float
-        ) {
-            buffer.vertex(rotatedMatrix, x1, y1, z1).color(red, green, blue, alpha)
-            buffer.vertex(rotatedMatrix, x1, y1, z2).color(red, green, blue, alpha)
-            buffer.vertex(rotatedMatrix, x1, y1, z2).color(red, green, blue, alpha)
-            buffer.vertex(rotatedMatrix, x2, y1, z2).color(red, green, blue, alpha)
-            buffer.vertex(rotatedMatrix, x2, y1, z2).color(red, green, blue, alpha)
-            buffer.vertex(rotatedMatrix, x2, y1, z1).color(red, green, blue, alpha)
-            buffer.vertex(rotatedMatrix, x2, y1, z1).color(red, green, blue, alpha)
-            buffer.vertex(rotatedMatrix, x1, y1, z1).color(red, green, blue, alpha)
-
-            buffer.vertex(rotatedMatrix, x1, y2, z1).color(red, green, blue, alpha)
-            buffer.vertex(rotatedMatrix, x1, y2, z2).color(red, green, blue, alpha)
-            buffer.vertex(rotatedMatrix, x1, y2, z2).color(red, green, blue, alpha)
-            buffer.vertex(rotatedMatrix, x2, y2, z2).color(red, green, blue, alpha)
-            buffer.vertex(rotatedMatrix, x2, y2, z2).color(red, green, blue, alpha)
-            buffer.vertex(rotatedMatrix, x2, y2, z1).color(red, green, blue, alpha)
-            buffer.vertex(rotatedMatrix, x2, y2, z1).color(red, green, blue, alpha)
-            buffer.vertex(rotatedMatrix, x1, y2, z1).color(red, green, blue, alpha)
-
-            buffer.vertex(rotatedMatrix, x1, y1, z1).color(red, green, blue, alpha)
-            buffer.vertex(rotatedMatrix, x1, y2, z1).color(red, green, blue, alpha)
-
-            buffer.vertex(rotatedMatrix, x2, y1, z1).color(red, green, blue, alpha)
-            buffer.vertex(rotatedMatrix, x2, y2, z1).color(red, green, blue, alpha)
-
-            buffer.vertex(rotatedMatrix, x2, y1, z2).color(red, green, blue, alpha)
-            buffer.vertex(rotatedMatrix, x2, y2, z2).color(red, green, blue, alpha)
-
-            buffer.vertex(rotatedMatrix, x1, y1, z2).color(red, green, blue, alpha)
-            buffer.vertex(rotatedMatrix, x1, y2, z2).color(red, green, blue, alpha)
-        }
+        buffer.addVertex(pose, x1, y1, z1)
+            .setColor(red, green, blue, alpha)
+            .setNormal(pose, nx, ny, nz)
+            .setLineWidth(LINE_WIDTH)
+        buffer.addVertex(pose, x2, y2, z2)
+            .setColor(red, green, blue, alpha)
+            .setNormal(pose, nx, ny, nz)
+            .setLineWidth(LINE_WIDTH)
     }
 }

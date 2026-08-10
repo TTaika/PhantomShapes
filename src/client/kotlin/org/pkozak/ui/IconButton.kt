@@ -1,30 +1,42 @@
 package org.pkozak.ui
 
-import net.minecraft.client.gui.DrawContext
-import net.minecraft.client.gui.screen.narration.NarrationMessageBuilder
-import net.minecraft.client.gui.tooltip.Tooltip
-import net.minecraft.client.gui.widget.PressableWidget
-import net.minecraft.client.render.RenderLayer
-import net.minecraft.text.Text
-import net.minecraft.util.Identifier
+import net.minecraft.client.gui.GuiGraphicsExtractor
+import net.minecraft.client.gui.components.AbstractButton
+import net.minecraft.client.gui.components.Tooltip
+import net.minecraft.client.gui.narration.NarrationElementOutput
+import net.minecraft.client.input.InputWithModifiers
+import net.minecraft.client.renderer.RenderPipelines
+import net.minecraft.network.chat.Component
+import net.minecraft.resources.Identifier
 
 class IconButton(
     x: Int, y: Int, width: Int, height: Int, var icon: Identifier?, private var iconPressAction: (IconButton) -> Unit
-) : PressableWidget(x, y, width, height, Text.of("")) {
-    override fun renderWidget(context: DrawContext?, mouseX: Int, mouseY: Int, delta: Float) {
-        super.renderWidget(context, mouseX, mouseY, delta)
-        if (icon != null) {
-            val x = x + width / 2 - 8
-            val y = y + height / 2 - 8
-            context?.drawGuiTexture(RenderLayer::getGuiTextured, icon, x, y, 16, 16)
+) : AbstractButton(x, y, width, height, Component.literal("")) {
+    /**
+     * In 26.2 `extractWidgetRenderState` is final on `AbstractButton` and delegates here, so the
+     * button background is no longer drawn for us -- `extractDefaultSprite` does that explicitly.
+     */
+    override fun extractContents(
+        extractor: GuiGraphicsExtractor,
+        mouseX: Int,
+        mouseY: Int,
+        partialTick: Float
+    ) {
+        extractDefaultSprite(extractor)
+
+        val currentIcon = icon
+        if (currentIcon != null) {
+            val iconX = x + width / 2 - 8
+            val iconY = y + height / 2 - 8
+            extractor.blitSprite(RenderPipelines.GUI_TEXTURED, currentIcon, iconX, iconY, 16, 16)
         }
     }
 
-    override fun appendClickableNarrations(builder: NarrationMessageBuilder) {
-        appendDefaultNarrations(builder)
+    override fun updateWidgetNarration(builder: NarrationElementOutput) {
+        defaultButtonNarrationText(builder)
     }
 
-    override fun onPress() {
+    override fun onPress(input: InputWithModifiers) {
         iconPressAction(this)
     }
 
@@ -76,7 +88,7 @@ class IconButton(
                 this.icon,
                 this.onPress
             )
-            iconButton.tooltip = tooltip
+            iconButton.setTooltip(tooltip)
             return iconButton
         }
     }

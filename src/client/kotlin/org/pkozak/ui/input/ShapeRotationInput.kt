@@ -1,23 +1,27 @@
 package org.pkozak.ui.input
 
-import net.minecraft.client.gui.screen.narration.NarrationMessageBuilder
-import net.minecraft.client.gui.screen.narration.NarrationPart
-import net.minecraft.client.gui.tooltip.Tooltip
-import net.minecraft.client.gui.widget.PressableWidget
-import net.minecraft.text.Text
+import net.minecraft.client.Minecraft
+import net.minecraft.client.gui.GuiGraphicsExtractor
+import net.minecraft.client.gui.components.AbstractButton
+import net.minecraft.client.gui.components.Tooltip
+import net.minecraft.client.gui.narration.NarratedElementType
+import net.minecraft.client.gui.narration.NarrationElementOutput
+import net.minecraft.client.input.InputWithModifiers
+import net.minecraft.network.chat.Component
+import net.minecraft.util.CommonColors
 import java.util.function.Consumer
 
 /**
- * Custom implementation of the `CyclingButtonWidget`, a lot of code is inspired from that class.
+ * Custom implementation of the `CycleButton`, a lot of code is inspired from that class.
  * With changes to text rendering and being purposely made for rotation input.
  *
  * @param axis Enum of the axis that this input controls. Used for tooltips and placeholders.
  * @param showLabel Rotation inputs benefit from having a group label "Rotation", so this allows for control of that.
  *
- * @see net.minecraft.client.gui.widget.CyclingButtonWidget
+ * @see net.minecraft.client.gui.components.CycleButton
  */
 class ShapeRotationInput(private val axis: Axis, private val showLabel: Boolean) : ShapeInput,
-    PressableWidget(0, 0, 50, 20, Text.of("0 deg")) {
+    AbstractButton(0, 0, 50, 20, Component.literal("0 deg")) {
     private val texts = arrayOf("0 deg", "90 deg", "180 deg", "270 deg")
     private val degrees = arrayOf(0, 90, 180, 270)
     private var listener: Consumer<String>? = null
@@ -33,39 +37,55 @@ class ShapeRotationInput(private val axis: Axis, private val showLabel: Boolean)
         return if (showLabel) Label("Rotation", x, y - 10) else null
     }
 
-    override fun getValue(): String {
+    override fun getInputValue(): String {
         return degrees[degreeIndex].toString()
     }
 
-    override fun setValue(value: String) {
+    override fun setInputValue(value: String) {
         require(value.toIntOrNull() in degrees) { "Invalid rotation value" }
         degreeIndex = degrees.indexOf(value.toInt())
         refreshTooltip()
     }
 
-    override fun setChangedListener(listener: Consumer<String>) {
+    override fun setResponder(listener: Consumer<String>) {
         this.listener = listener
     }
 
-    override fun appendClickableNarrations(builder: NarrationMessageBuilder) {
-        builder.put(NarrationPart.TITLE, this.narrationMessage)
+    /**
+     * `extractWidgetRenderState` is final on `AbstractButton` in 26.2 and forwards here, so the
+     * background sprite has to be drawn explicitly before the label.
+     */
+    override fun extractContents(
+        extractor: GuiGraphicsExtractor,
+        mouseX: Int,
+        mouseY: Int,
+        partialTick: Float
+    ) {
+        extractDefaultSprite(extractor)
+
+        val font = Minecraft.getInstance().font
+        extractor.centeredText(font, message, x + width / 2, y + (height - 8) / 2, CommonColors.WHITE)
+    }
+
+    override fun updateWidgetNarration(builder: NarrationElementOutput) {
+        builder.add(NarratedElementType.TITLE, this.createNarrationMessage())
         if (this.active) {
-            val text = Text.of("Rotation of $axis axis by ${degrees[degreeIndex]} degrees")
+            val text = Component.literal("Rotation of $axis axis by ${degrees[degreeIndex]} degrees")
             if (this.isFocused) {
-                builder.put(
-                    NarrationPart.USAGE,
-                    Text.translatable("narration.cycle_button.usage.focused", *arrayOf<Any>(text))
+                builder.add(
+                    NarratedElementType.USAGE,
+                    Component.translatable("narration.cycle_button.usage.focused", text)
                 )
             } else {
-                builder.put(
-                    NarrationPart.USAGE,
-                    Text.translatable("narration.cycle_button.usage.hovered", *arrayOf<Any>(text))
+                builder.add(
+                    NarratedElementType.USAGE,
+                    Component.translatable("narration.cycle_button.usage.hovered", text)
                 )
             }
         }
     }
 
-    override fun onPress() {
+    override fun onPress(input: InputWithModifiers) {
         degreeIndex = (degreeIndex + 1) % degrees.size
         listener?.accept(degrees[degreeIndex].toString())
         refreshTooltip()
@@ -88,12 +108,11 @@ class ShapeRotationInput(private val axis: Axis, private val showLabel: Boolean)
     }
 
     private fun refreshTooltip() {
-        message = Text.of(texts[degreeIndex])
-        tooltip = Tooltip.of(Text.of("Rotation of $axis axis by ${degrees[degreeIndex]} degrees"))
+        message = Component.literal(texts[degreeIndex])
+        setTooltip(Tooltip.create(Component.literal("Rotation of $axis axis by ${degrees[degreeIndex]} degrees")))
     }
 
     enum class Axis {
         X, Y, Z
     }
 }
-

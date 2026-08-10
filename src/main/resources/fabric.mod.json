@@ -30,14 +30,14 @@
     ]
   },
   "recommends": {
-    "modmenu": ">11.0.1"
+    "modmenu": ">=20.0.0"
   },
   "depends": {
-    "fabricloader": ">=0.16.9",
-    "minecraft": ">=1.21.2",
-    "java": ">=21",
-    "fabric-api": ">=0.106.1+1.21.2",
-    "fabric-language-kotlin": ">=1.12.3+kotlin.2.0.21",
+    "fabricloader": ">=0.19.3",
+    "minecraft": "~26.2",
+    "java": ">=25",
+    "fabric-api": "*",
+    "fabric-language-kotlin": ">=1.13.13",
     "yet_another_config_lib_v3": "*"
   }
 }
