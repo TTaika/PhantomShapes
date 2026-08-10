@@ -33,6 +33,7 @@ class SettingsScreen {
                                 .option(options.fillOpacityOption!!)
                                 .option(options.outlineOpacityOption!!)
                                 .option(options.blockSizeOption!!)
+                                .option(options.useGpuBuffersOption!!)
                                 .build()
                         )
                         .build()

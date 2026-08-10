@@ -36,6 +36,11 @@ class Options {
     var blockSize = 1f
     var blockSizeOption: Option<Float>? = null
 
+    // Uploads shape geometry to VRAM once instead of resending it every frame. Much faster on very
+    // large shapes; falls back automatically if the GPU path throws.
+    var useGpuBuffers = true
+    var useGpuBuffersOption: Option<Boolean>? = null
+
     // Try loading options from file, upon not finding a value, use the default as a fallback
     init {
         val jsonString = SavedDataManager.readFromFile("phantomshapes.json", true)
@@ -51,6 +56,7 @@ class Options {
             fillOpacity = toSafeFloat(json, "fillOpacity", fillOpacity)
             outlineOpacity = toSafeFloat(json, "outlineOpacity", outlineOpacity)
             blockSize = toSafeFloat(json, "blockSize", blockSize)
+            useGpuBuffers = toSafeBoolean(json, "useGpuBuffers", useGpuBuffers)
         }
 
         renderShapesOption = Option.createBuilder<Boolean>()
@@ -94,6 +100,12 @@ class Options {
                     Component.literal((it * 100).toInt().toString() + "% of a block")
                 }
             }.build()
+
+        useGpuBuffersOption = Option.createBuilder<Boolean>()
+            .name(Component.translatable("options.phantomshapes.gpu_buffers"))
+            .description(OptionDescription.of(Component.translatable("options.phantomshapes.gpu_buffers.tooltip")))
+            .binding(true, { useGpuBuffers }, { useGpuBuffers = it })
+            .controller { opt -> BooleanControllerBuilder.create(opt).coloured(true) }.build()
     }
 
     fun saveToFile() {
@@ -104,6 +116,7 @@ class Options {
             put("fillOpacity", fillOpacity)
             put("outlineOpacity", outlineOpacity)
             put("blockSize", blockSize)
+            put("useGpuBuffers", useGpuBuffers)
         }
         SavedDataManager.writeToFile("phantomshapes.json", json.toString(), true)
     }

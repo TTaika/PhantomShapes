@@ -21,6 +21,7 @@ import net.minecraft.world.phys.Vec3
 import org.lwjgl.glfw.GLFW
 import org.pkozak.screen.ShapesScreen
 import org.pkozak.shape.Shape
+import org.pkozak.util.GpuShapeBuffers
 import org.pkozak.util.RenderUtil
 import org.pkozak.util.ShapeMesh
 import org.pkozak.util.SavedDataManager
@@ -38,6 +39,12 @@ object PhantomShapesClient : ClientModInitializer {
 
     private var shapes = mutableListOf<Shape>()
     private var shapeMeshCache = mutableMapOf<String, ShapeMesh>()
+    private var gpuBufferCache = mutableMapOf<String, GpuShapeBuffers>()
+
+    /** Set if the persistent-buffer path ever throws; we then stay on the submit path for good. */
+    private var gpuPathFailed = false
+
+    private fun gpuEnabled() = options.useGpuBuffers && !gpuPathFailed
 
 
     // 26.2 requires key mappings to declare a registered category object rather than a raw string
@@ -64,7 +71,7 @@ object PhantomShapesClient : ClientModInitializer {
         // 26.2 replaced WorldRenderEvents with a submit/collect pass -- geometry is handed to the
         // node collector here and drawn later by the render type's own pipeline.
         LevelRenderEvents.COLLECT_SUBMITS.register(LevelRenderEvents.CollectSubmits { context ->
-            if (!options.renderShapes) return@CollectSubmits
+            if (!options.renderShapes || gpuEnabled()) return@CollectSubmits
 
             val camera = context.levelState().cameraRenderState
             val cameraPos = camera.pos
@@ -90,6 +97,39 @@ object PhantomShapesClient : ClientModInitializer {
             }
         })
 
+        // The persistent-buffer path issues real draw commands, so it has to run at actual render
+        // time rather than during the collect pass.
+        LevelRenderEvents.AFTER_TRANSLUCENT_TERRAIN.register(LevelRenderEvents.AfterTranslucentTerrain { context ->
+            if (!options.renderShapes || !gpuEnabled()) return@AfterTranslucentTerrain
+
+            val camera = context.levelState().cameraRenderState
+            val cameraPos = camera.pos
+            val frustum = camera.cullFrustum
+            val renderDistance = client.options.renderDistance().get() * 16
+
+            try {
+                for (shape in shapes) {
+                    if (!shape.enabled || shape.pos.distanceTo(cameraPos) > renderDistance) continue
+                    val mesh = meshFor(shape) ?: continue
+                    if (mesh.regions.isEmpty()) continue
+
+                    val signature = GpuShapeBuffers.signatureOf(shape, options)
+                    var buffers = gpuBufferCache[shape.name]
+                    if (buffers == null || buffers.signature != signature) {
+                        buffers?.close()
+                        buffers = GpuShapeBuffers.build(mesh, shape, options)
+                        gpuBufferCache[shape.name] = buffers
+                    }
+                    buffers.render(shape, cameraPos, frustum, options.drawMode)
+                }
+            } catch (e: Throwable) {
+                // Never take the game down over an optimisation -- drop back to the path we know works.
+                gpuPathFailed = true
+                releaseGpuBuffers()
+                logger.error("GPU buffer rendering failed, falling back to per-frame geometry", e)
+            }
+        })
+
         // Listen for block break events to update rendered shape blocks
         ClientPlayerBlockBreakEvents.AFTER.register { _, _, blockPos, _ ->
             if (!options.renderShapes || options.drawOnBlocks) return@register
@@ -110,6 +150,7 @@ object PhantomShapesClient : ClientModInitializer {
             logger.info("Disconnected from server, clearing shapes")
             shapes.clear()
             shapeMeshCache.clear()
+            releaseGpuBuffers()
             overwriteProtection = false
             loaded = false
         })
@@ -149,10 +190,12 @@ object PhantomShapesClient : ClientModInitializer {
         }
     }
 
-    private fun renderShape(context: LevelRenderContext, shape: Shape, cameraPos: Vec3, frustum: Frustum?) {
-        // Rebuild the mesh only when the shape actually changed. This covers shape generation, the
-        // air/replaceable filter, interior-face culling and region bucketing -- all of which used to
-        // happen (or be re-sorted) per frame and made large shapes unusable.
+    /**
+     * Rebuilds the mesh only when the shape actually changed. This covers shape generation, the
+     * air/replaceable filter, interior-face culling and region bucketing -- all of which used to
+     * happen (or be re-sorted) per frame and made large shapes unusable.
+     */
+    private fun meshFor(shape: Shape): ShapeMesh? {
         if (shape.shouldRerender || !shapeMeshCache.containsKey(shape.name)) {
             val blockList: Collection<Vec3> = shape.generateTransformedBlocks()
 
@@ -165,9 +208,15 @@ object PhantomShapesClient : ClientModInitializer {
             shapeMeshCache[shape.name] = mesh
             shape.blockAmount = mesh.blockCount
             shape.shouldRerender = false
-        }
 
-        val mesh = shapeMeshCache[shape.name] ?: return
+            // Geometry changed, so any uploaded buffers for it are stale
+            gpuBufferCache.remove(shape.name)?.close()
+        }
+        return shapeMeshCache[shape.name]
+    }
+
+    private fun renderShape(context: LevelRenderContext, shape: Shape, cameraPos: Vec3, frustum: Frustum?) {
+        val mesh = meshFor(shape) ?: return
         if (mesh.regions.isEmpty()) return
 
         // Only the regions the camera can actually see get emitted. For a radius-128 sphere this is
@@ -222,6 +271,13 @@ object PhantomShapesClient : ClientModInitializer {
     fun cleanupBuffers() {
         val shapeNames = shapes.map { it.name }
         shapeMeshCache.keys.removeIf { it !in shapeNames }
+        gpuBufferCache.keys.filter { it !in shapeNames }.forEach { gpuBufferCache.remove(it)?.close() }
+    }
+
+    /** Frees every uploaded buffer. Safe to call repeatedly. */
+    private fun releaseGpuBuffers() {
+        gpuBufferCache.values.forEach { it.close() }
+        gpuBufferCache.clear()
     }
 
     private fun loadShapes() {
