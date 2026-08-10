@@ -13,6 +13,7 @@ import net.minecraft.client.KeyMapping
 import net.minecraft.client.Minecraft
 import net.minecraft.client.renderer.culling.Frustum
 import net.minecraft.client.renderer.rendertype.RenderTypes
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import net.minecraft.core.BlockPos
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.Identifier
@@ -46,6 +47,51 @@ object PhantomShapesClient : ClientModInitializer {
 
     private fun gpuEnabled() = options.useGpuBuffers && !gpuPathFailed
 
+    /**
+     * World edits queued for re-evaluation. They are resolved on the next frame rather than in the
+     * event itself because UseBlockCallback fires *before* the block is actually placed, so the
+     * world does not yet hold the state we need to test.
+     */
+    private val pendingBlockUpdates = LongOpenHashSet()
+
+    /**
+     * Applies queued world edits to the affected shapes, rebuilding only the regions that changed
+     * and dropping only those regions' GPU buffers. Placing one block used to regenerate the entire
+     * shape and re-upload every vertex of it.
+     */
+    private fun processPendingBlockUpdates() {
+        if (pendingBlockUpdates.isEmpty()) return
+        val level = client.level ?: run { pendingBlockUpdates.clear(); return }
+
+        val positions = pendingBlockUpdates.toLongArray()
+        pendingBlockUpdates.clear()
+
+        for (packed in positions) {
+            val pos = BlockPos.of(packed)
+            val state = level.getBlockState(pos)
+            val drawn = options.drawOnBlocks || state.isAir || state.canBeReplaced()
+
+            for (shape in shapes) {
+                val mesh = shapeMeshCache[shape.name] ?: continue
+                val changed = mesh.setBlockDrawn(pos.x, pos.y, pos.z, drawn)
+                if (changed.isEmpty()) continue
+                shape.blockAmount = mesh.blockCount
+                gpuBufferCache[shape.name]?.invalidate(changed)
+            }
+        }
+    }
+
+    /** Queues a world edit if any shape's geometry occupies that position. */
+    private fun queueBlockUpdate(pos: BlockPos) {
+        for (shape in shapes) {
+            val mesh = shapeMeshCache[shape.name] ?: continue
+            if (mesh.coversBlock(pos.x, pos.y, pos.z)) {
+                pendingBlockUpdates.add(pos.asLong())
+                return
+            }
+        }
+    }
+
 
     // 26.2 requires key mappings to declare a registered category object rather than a raw string
     private val keyCategory: KeyMapping.Category =
@@ -71,7 +117,9 @@ object PhantomShapesClient : ClientModInitializer {
         // 26.2 replaced WorldRenderEvents with a submit/collect pass -- geometry is handed to the
         // node collector here and drawn later by the render type's own pipeline.
         LevelRenderEvents.COLLECT_SUBMITS.register(LevelRenderEvents.CollectSubmits { context ->
-            if (!options.renderShapes || gpuEnabled()) return@CollectSubmits
+            if (!options.renderShapes) return@CollectSubmits
+            processPendingBlockUpdates()
+            if (gpuEnabled()) return@CollectSubmits
 
             val camera = context.levelState().cameraRenderState
             val cameraPos = camera.pos
@@ -101,6 +149,7 @@ object PhantomShapesClient : ClientModInitializer {
         // time rather than during the collect pass.
         LevelRenderEvents.AFTER_TRANSLUCENT_TERRAIN.register(LevelRenderEvents.AfterTranslucentTerrain { context ->
             if (!options.renderShapes || !gpuEnabled()) return@AfterTranslucentTerrain
+            processPendingBlockUpdates()
 
             val camera = context.levelState().cameraRenderState
             val cameraPos = camera.pos
@@ -117,10 +166,10 @@ object PhantomShapesClient : ClientModInitializer {
                     var buffers = gpuBufferCache[shape.name]
                     if (buffers == null || buffers.signature != signature) {
                         buffers?.close()
-                        buffers = GpuShapeBuffers.build(mesh, shape, options)
+                        buffers = GpuShapeBuffers.create(shape, options)
                         gpuBufferCache[shape.name] = buffers
                     }
-                    buffers.render(shape, cameraPos, frustum, options.drawMode)
+                    buffers.render(mesh, shape, options, cameraPos, frustum)
                 }
             } catch (e: Throwable) {
                 // Never take the game down over an optimisation -- drop back to the path we know works.
@@ -133,13 +182,13 @@ object PhantomShapesClient : ClientModInitializer {
         // Listen for block break events to update rendered shape blocks
         ClientPlayerBlockBreakEvents.AFTER.register { _, _, blockPos, _ ->
             if (!options.renderShapes || options.drawOnBlocks) return@register
-            markShapesCovering(blockPos)
+            queueBlockUpdate(blockPos)
         }
 
         // Listen for block place events to update rendered shape blocks
         UseBlockCallback.EVENT.register { _, _, _, hitResult ->
             if (!options.renderShapes || options.drawOnBlocks) return@register InteractionResult.PASS
-            markShapesCovering(hitResult.blockPos)
+            queueBlockUpdate(hitResult.blockPos)
             return@register InteractionResult.PASS
         }
 
@@ -177,18 +226,6 @@ object PhantomShapesClient : ClientModInitializer {
         })
     }
 
-    /**
-     * Flags only the shapes whose geometry actually occupies [pos]. A world edit anywhere else
-     * cannot change what we draw, so it must not trigger a rebuild.
-     */
-    private fun markShapesCovering(pos: BlockPos) {
-        for (shape in shapes) {
-            val mesh = shapeMeshCache[shape.name] ?: continue
-            // A placed block hides the phantom block at that spot; a broken one reveals it again,
-            // so the neighbours' face masks change too -- covering either case with one test.
-            if (mesh.coversBlock(pos.x, pos.y, pos.z)) shape.shouldRerender = true
-        }
-    }
 
     /**
      * Rebuilds the mesh only when the shape actually changed. This covers shape generation, the
@@ -221,7 +258,7 @@ object PhantomShapesClient : ClientModInitializer {
 
         // Only the regions the camera can actually see get emitted. For a radius-128 sphere this is
         // roughly a sixth of ~1160 regions rather than all 172k blocks.
-        var visible = mesh.regions.filter { frustum == null || frustum.isVisible(it.bounds) }
+        var visible = mesh.regions.filter { !it.isEmpty && (frustum == null || frustum.isVisible(it.bounds)) }
         if (visible.isEmpty()) return
 
         if (options.drawMode != Options.DrawMode.EDGES) {

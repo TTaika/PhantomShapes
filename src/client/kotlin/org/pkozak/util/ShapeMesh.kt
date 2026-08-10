@@ -12,7 +12,7 @@ import kotlin.math.floor
  *
  * A radius-128 sphere is ~172k blocks. Rebuilding and sorting that list every frame is what makes
  * large shapes unusable, so all the per-block work that does not depend on the camera is hoisted
- * here and done once per shape change:
+ * here and done once:
  *
  *  - blocks are stored as flat, shape-relative floats instead of [Vec3] objects
  *  - each block gets a 6-bit mask of which faces are *not* touching another phantom block, so
@@ -20,39 +20,124 @@ import kotlin.math.floor
  *  - blocks are bucketed into [REGION_SIZE]-cubed regions with exact world-space bounds, so whole
  *    regions can be frustum-culled and depth-sorted instead of individual blocks
  *
- * Per frame the renderer then only walks the regions the camera can actually see.
+ * Each region keeps its raw block list, so a single world edit can rebuild just the regions it
+ * touches via [setBlockDrawn] instead of regenerating the whole shape.
  */
 class ShapeMesh private constructor(
+    private val origin: Vec3,
     val regions: List<Region>,
-    val blockCount: Int,
-    /** Every position the shape geometry occupies, world-space, ignoring world occlusion. */
-    private val coveredKeys: LongOpenHashSet
+    private val regionsByKey: Long2ObjectOpenHashMap<Region>,
+    /** Every position the shape geometry occupies, ignoring world occlusion. */
+    private val covered: LongOpenHashSet,
+    /** Positions currently drawn, i.e. those that passed the world-occlusion test. */
+    private val active: LongOpenHashSet
 ) {
+    val blockCount: Int get() = active.size
+
     /**
-     * Whether the shape's geometry actually occupies [pos].
+     * Whether the shape's geometry occupies [x],[y],[z].
      *
-     * Used to decide if a world block change can affect this shape. The old `isInRange` test was a
-     * 2D radius check, so for a radius-128 sphere *any* block placed within 128 blocks triggered a
-     * full rebuild. A hollow shell occupies a vanishingly small fraction of that volume, so testing
-     * the real geometry turns "rebuild constantly" into "rebuild only when you build on the shape".
+     * Used to decide if a world block change can affect this shape at all. The old `isInRange` test
+     * was a 2D radius check, so for a radius-128 sphere any block placed within 128 blocks forced a
+     * full rebuild.
      */
-    fun coversBlock(x: Int, y: Int, z: Int): Boolean = coveredKeys.contains(BlockPos.asLong(x, y, z))
+    fun coversBlock(x: Int, y: Int, z: Int): Boolean = covered.contains(BlockPos.asLong(x, y, z))
+
+    /**
+     * Marks the phantom block at [x],[y],[z] as drawn or hidden and rebuilds only the regions whose
+     * geometry actually changed -- its own, plus any neighbouring region whose face masks referenced
+     * it across a region boundary.
+     *
+     * @return the regions that were rebuilt, empty if nothing changed
+     */
+    fun setBlockDrawn(x: Int, y: Int, z: Int, drawn: Boolean): List<Region> {
+        val key = BlockPos.asLong(x, y, z)
+        if (!covered.contains(key)) return emptyList()
+        if (drawn == active.contains(key)) return emptyList()
+
+        if (drawn) active.add(key) else active.remove(key)
+
+        // The block itself plus its six neighbours may sit in different regions, and all of their
+        // face masks depend on this block's occupancy.
+        val affected = LongOpenHashSet(7)
+        affected.add(regionKey(x, y, z))
+        for (o in OFFSETS) affected.add(regionKey(x + o[0], y + o[1], z + o[2]))
+
+        val rebuilt = ArrayList<Region>(affected.size)
+        val iter = affected.iterator()
+        while (iter.hasNext()) {
+            val region = regionsByKey.get(iter.nextLong()) ?: continue
+            region.rebuild(active, origin)
+            rebuilt.add(region)
+        }
+        return rebuilt
+    }
 
     /**
      * One [REGION_SIZE]-cubed bucket of blocks.
      *
-     * @param positions flat x,y,z triples relative to the shape origin
-     * @param faceMasks one byte per block; bit N set means face N has no neighbouring phantom block
-     * @param bounds world-space bounds, used for frustum culling
-     * @param center world-space centre, used for back-to-front sorting
+     * [version] increments on every rebuild so cached GPU buffers can tell they are stale.
      */
-    class Region(
-        val positions: FloatArray,
-        val faceMasks: ByteArray,
-        val bounds: AABB,
-        val center: Vec3
-    ) {
+    class Region(val key: Long, private val raw: List<Vec3>) {
+        var positions: FloatArray = FloatArray(0); private set
+        var faceMasks: ByteArray = ByteArray(0); private set
+        var bounds: AABB = EMPTY_BOUNDS; private set
+        var center: Vec3 = Vec3.ZERO; private set
+        var version: Int = 0; private set
+
         val blockCount: Int get() = faceMasks.size
+        val isEmpty: Boolean get() = faceMasks.isEmpty()
+
+        fun rebuild(active: LongOpenHashSet, origin: Vec3) {
+            val drawn = raw.filter {
+                active.contains(BlockPos.asLong(fastFloor(it.x), fastFloor(it.y), fastFloor(it.z)))
+            }
+            version++
+
+            if (drawn.isEmpty()) {
+                positions = FloatArray(0)
+                faceMasks = ByteArray(0)
+                bounds = EMPTY_BOUNDS
+                center = Vec3.ZERO
+                return
+            }
+
+            val count = drawn.size
+            val pos = FloatArray(count * 3)
+            val masks = ByteArray(count)
+
+            var minX = Double.MAX_VALUE; var minY = Double.MAX_VALUE; var minZ = Double.MAX_VALUE
+            var maxX = -Double.MAX_VALUE; var maxY = -Double.MAX_VALUE; var maxZ = -Double.MAX_VALUE
+
+            for ((i, block) in drawn.withIndex()) {
+                pos[i * 3] = (block.x - origin.x).toFloat()
+                pos[i * 3 + 1] = (block.y - origin.y).toFloat()
+                pos[i * 3 + 2] = (block.z - origin.z).toFloat()
+
+                val bx = fastFloor(block.x); val by = fastFloor(block.y); val bz = fastFloor(block.z)
+                var mask = 0
+                for (face in OFFSETS.indices) {
+                    val o = OFFSETS[face]
+                    if (!active.contains(BlockPos.asLong(bx + o[0], by + o[1], bz + o[2]))) {
+                        mask = mask or (1 shl face)
+                    }
+                }
+                masks[i] = mask.toByte()
+
+                if (block.x < minX) minX = block.x
+                if (block.y < minY) minY = block.y
+                if (block.z < minZ) minZ = block.z
+                if (block.x > maxX) maxX = block.x
+                if (block.y > maxY) maxY = block.y
+                if (block.z > maxZ) maxZ = block.z
+            }
+
+            positions = pos
+            faceMasks = masks
+            // Blocks are drawn as unit cubes anchored at their position, so grow the far corner
+            bounds = AABB(minX, minY, minZ, maxX + 1.0, maxY + 1.0, maxZ + 1.0)
+            center = Vec3((minX + maxX + 1.0) / 2.0, (minY + maxY + 1.0) / 2.0, (minZ + maxZ + 1.0) / 2.0)
+        }
     }
 
     companion object {
@@ -66,6 +151,8 @@ class ShapeMesh private constructor(
         const val FACE_EAST = 4
         const val FACE_WEST = 5
 
+        private val EMPTY_BOUNDS = AABB(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
         private val OFFSETS = arrayOf(
             intArrayOf(0, 1, 0),  // up
             intArrayOf(0, -1, 0), // down
@@ -76,38 +163,23 @@ class ShapeMesh private constructor(
         )
 
         /**
-         * @param blocks world-space block positions of the raw shape geometry
+         * @param blocks world-space positions of the raw shape geometry
          * @param origin the shape origin; positions are stored relative to it because the renderer
-         *   translates the pose stack there before emitting
-         * @param isVisible world-occlusion test; blocks failing it are excluded from the drawn mesh
-         *   but still counted as covered, so world edits on them can be detected
+         *   translates to the shape origin before drawing
+         * @param isVisible world-occlusion test; blocks failing it are hidden but still tracked, so
+         *   breaking the covering block can reveal them again without regenerating the shape
          */
         fun build(blocks: Collection<Vec3>, origin: Vec3, isVisible: (Vec3) -> Boolean): ShapeMesh {
             val covered = LongOpenHashSet(blocks.size)
+            val active = LongOpenHashSet(blocks.size)
+            val buckets = Long2ObjectOpenHashMap<MutableList<Vec3>>(blocks.size / 64 + 16)
+
             for (block in blocks) {
-                covered.add(BlockPos.asLong(fastFloor(block.x), fastFloor(block.y), fastFloor(block.z)))
-            }
-            if (blocks.isEmpty()) return ShapeMesh(emptyList(), 0, covered)
+                val bx = fastFloor(block.x); val by = fastFloor(block.y); val bz = fastFloor(block.z)
+                covered.add(BlockPos.asLong(bx, by, bz))
+                if (isVisible(block)) active.add(BlockPos.asLong(bx, by, bz))
 
-            val drawn = blocks.filter(isVisible)
-            if (drawn.isEmpty()) return ShapeMesh(emptyList(), 0, covered)
-
-            // Occupancy set for neighbour lookups. Rotated shapes land on non-integer coordinates,
-            // so keys are rounded -- culling is then approximate for them, which is visually
-            // irrelevant and still conservative enough not to punch holes in a shape.
-            val occupied = LongOpenHashSet(drawn.size)
-            for (block in drawn) {
-                occupied.add(BlockPos.asLong(fastFloor(block.x), fastFloor(block.y), fastFloor(block.z)))
-            }
-
-            // Bucket blocks by region. fastutil's primitive map avoids boxing a Long key per block,
-            // which dominated build time on shapes this size.
-            val buckets = Long2ObjectOpenHashMap<MutableList<Vec3>>(drawn.size / 64 + 16)
-            for (block in drawn) {
-                val rx = Math.floorDiv(fastFloor(block.x), REGION_SIZE)
-                val ry = Math.floorDiv(fastFloor(block.y), REGION_SIZE)
-                val rz = Math.floorDiv(fastFloor(block.z), REGION_SIZE)
-                val key = BlockPos.asLong(rx, ry, rz)
+                val key = regionKey(bx, by, bz)
                 var list = buckets.get(key)
                 if (list == null) {
                     list = ArrayList()
@@ -116,49 +188,22 @@ class ShapeMesh private constructor(
                 list.add(block)
             }
 
+            val regionsByKey = Long2ObjectOpenHashMap<Region>(buckets.size)
             val regions = ArrayList<Region>(buckets.size)
-            for (bucket in buckets.values) {
-                val count = bucket.size
-                val positions = FloatArray(count * 3)
-                val masks = ByteArray(count)
-
-                var minX = Double.MAX_VALUE; var minY = Double.MAX_VALUE; var minZ = Double.MAX_VALUE
-                var maxX = -Double.MAX_VALUE; var maxY = -Double.MAX_VALUE; var maxZ = -Double.MAX_VALUE
-
-                for ((i, block) in bucket.withIndex()) {
-                    positions[i * 3] = (block.x - origin.x).toFloat()
-                    positions[i * 3 + 1] = (block.y - origin.y).toFloat()
-                    positions[i * 3 + 2] = (block.z - origin.z).toFloat()
-
-                    val bx = fastFloor(block.x)
-                    val by = fastFloor(block.y)
-                    val bz = fastFloor(block.z)
-
-                    var mask = 0
-                    for (face in OFFSETS.indices) {
-                        val o = OFFSETS[face]
-                        if (!occupied.contains(BlockPos.asLong(bx + o[0], by + o[1], bz + o[2]))) {
-                            mask = mask or (1 shl face)
-                        }
-                    }
-                    masks[i] = mask.toByte()
-
-                    if (block.x < minX) minX = block.x
-                    if (block.y < minY) minY = block.y
-                    if (block.z < minZ) minZ = block.z
-                    if (block.x > maxX) maxX = block.x
-                    if (block.y > maxY) maxY = block.y
-                    if (block.z > maxZ) maxZ = block.z
-                }
-
-                // Blocks are drawn as unit cubes anchored at their position, so grow the far corner
-                val bounds = AABB(minX, minY, minZ, maxX + 1.0, maxY + 1.0, maxZ + 1.0)
-                val center = Vec3((minX + maxX + 1.0) / 2.0, (minY + maxY + 1.0) / 2.0, (minZ + maxZ + 1.0) / 2.0)
-                regions.add(Region(positions, masks, bounds, center))
+            for (entry in buckets.long2ObjectEntrySet()) {
+                val region = Region(entry.longKey, entry.value)
+                region.rebuild(active, origin)
+                regionsByKey.put(entry.longKey, region)
+                // Kept even when empty: breaking the block that hides it makes it non-empty later
+                regions.add(region)
             }
 
-            return ShapeMesh(regions, drawn.size, covered)
+            return ShapeMesh(origin, regions, regionsByKey, covered, active)
         }
+
+        private fun regionKey(x: Int, y: Int, z: Int): Long = BlockPos.asLong(
+            Math.floorDiv(x, REGION_SIZE), Math.floorDiv(y, REGION_SIZE), Math.floorDiv(z, REGION_SIZE)
+        )
 
         private fun fastFloor(value: Double): Int = floor(value).toInt()
     }

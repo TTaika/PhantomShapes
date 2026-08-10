@@ -22,6 +22,17 @@ object RenderUtil {
     private const val LINE_WIDTH = 2.0f
 
     /**
+     * Shrinks each phantom block very slightly.
+     *
+     * A phantom block sitting next to real terrain has a face exactly coplanar with the terrain's
+     * face, which makes the depth test flicker between them as the camera moves. Pulling the
+     * geometry in by a hair breaks the tie. Adjacent phantom blocks stay coplanar with each other,
+     * so the shape's surface does not crack, and the faces that would gap are interior ones that
+     * get culled anyway.
+     */
+    private const val Z_FIGHT_INSET = 0.01f
+
+    /**
      * Emits the faces of every block in [region] as quads.
      * Expects a POSITION_COLOR / QUADS render type (`RenderTypes.debugQuads()`).
      *
@@ -41,7 +52,7 @@ object RenderUtil {
         val blue = shape.color.blue / 255f
         val cullInterior = blockSize >= 1.0f
 
-        val half = 0.5f * blockSize
+        val half = 0.5f * blockSize - Z_FIGHT_INSET
         val positions = region.positions
         val masks = region.faceMasks
 
@@ -111,7 +122,7 @@ object RenderUtil {
         val green = shape.color.green / 255f
         val blue = shape.color.blue / 255f
 
-        val half = 0.5f * blockSize
+        val half = 0.5f * blockSize - Z_FIGHT_INSET
         val positions = region.positions
 
         for (i in 0 until region.blockCount) {

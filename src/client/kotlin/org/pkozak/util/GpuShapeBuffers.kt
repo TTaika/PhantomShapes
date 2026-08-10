@@ -29,18 +29,33 @@ import java.util.OptionalDouble
  * they were built with and are discarded when any of those options change.
  */
 class GpuShapeBuffers private constructor(
-    private val faceDraws: List<RegionDraw>,
-    private val edgeDraws: List<RegionDraw>,
+    private val faceDraws: HashMap<ShapeMesh.Region, RegionDraw>,
+    private val edgeDraws: HashMap<ShapeMesh.Region, RegionDraw>,
     val signature: String
 ) : AutoCloseable {
 
+    /** [version] is the region version this buffer was uploaded from; a mismatch means re-upload. */
     class RegionDraw(
         val buffer: GpuBuffer,
         val indexCount: Int,
         val bounds: AABB,
-        val center: Vec3
+        val center: Vec3,
+        val version: Int
     ) : AutoCloseable {
         override fun close() = buffer.close()
+    }
+
+    /**
+     * Drops the cached buffers for [regions] so they are re-uploaded on the next frame.
+     *
+     * Placing one block used to invalidate the whole shape, which meant re-uploading millions of
+     * vertices for a single edit. Only the regions that actually changed are dropped now.
+     */
+    fun invalidate(regions: Collection<ShapeMesh.Region>) {
+        for (region in regions) {
+            faceDraws.remove(region)?.close()
+            edgeDraws.remove(region)?.close()
+        }
     }
 
     /**
@@ -50,29 +65,72 @@ class GpuShapeBuffers private constructor(
      * bind, and they all share the same model transform because region positions are stored
      * relative to the shape origin.
      */
-    fun render(shape: Shape, cameraPos: Vec3, frustum: net.minecraft.client.renderer.culling.Frustum?, drawMode: Options.DrawMode): Int {
+    fun render(
+        mesh: ShapeMesh,
+        shape: Shape,
+        options: Options,
+        cameraPos: Vec3,
+        frustum: net.minecraft.client.renderer.culling.Frustum?
+    ): Int {
         var drawn = 0
-        if (drawMode != Options.DrawMode.EDGES) {
-            drawn += renderPass(faceDraws, shape, cameraPos, frustum, PrimitiveTopology.QUADS, true)
+        if (options.drawMode != Options.DrawMode.EDGES) {
+            val draws = collect(mesh, shape, options, frustum, faceDraws, true)
+            drawn += renderPass(draws, shape, cameraPos, PrimitiveTopology.QUADS, true)
         }
-        if (drawMode != Options.DrawMode.FACES) {
-            drawn += renderPass(edgeDraws, shape, cameraPos, frustum, PrimitiveTopology.LINES, false)
+        if (options.drawMode != Options.DrawMode.FACES) {
+            val draws = collect(mesh, shape, options, frustum, edgeDraws, false)
+            drawn += renderPass(draws, shape, cameraPos, PrimitiveTopology.LINES, false)
         }
         return drawn
+    }
+
+    /**
+     * Frustum-culls the mesh and lazily uploads any visible region that is missing or stale, so the
+     * upload cost of an edit is paid only for regions you can actually see.
+     */
+    private fun collect(
+        mesh: ShapeMesh,
+        shape: Shape,
+        options: Options,
+        frustum: net.minecraft.client.renderer.culling.Frustum?,
+        cache: HashMap<ShapeMesh.Region, RegionDraw>,
+        faces: Boolean
+    ): List<RegionDraw> {
+        val result = ArrayList<RegionDraw>()
+        for (region in mesh.regions) {
+            if (region.isEmpty) continue
+            if (frustum != null && !frustum.isVisible(region.bounds)) continue
+
+            var draw = cache[region]
+            if (draw == null || draw.version != region.version) {
+                draw?.close()
+                draw = if (faces) {
+                    upload(region, DefaultVertexFormat.POSITION_COLOR, PrimitiveTopology.QUADS) { pose, buffer ->
+                        RenderUtil.emitFaces(pose, buffer, region, shape, options.blockSize, options.fillOpacity)
+                    }
+                } else {
+                    upload(region, DefaultVertexFormat.POSITION_COLOR_NORMAL_LINE_WIDTH, PrimitiveTopology.LINES) { pose, buffer ->
+                        RenderUtil.emitEdges(pose, buffer, region, shape, options.blockSize, options.outlineOpacity)
+                    }
+                }
+                if (draw == null) continue
+                cache[region] = draw
+            }
+            result.add(draw)
+        }
+        return result
     }
 
     private fun renderPass(
         draws: List<RegionDraw>,
         shape: Shape,
         cameraPos: Vec3,
-        frustum: net.minecraft.client.renderer.culling.Frustum?,
         topology: PrimitiveTopology,
         faces: Boolean
     ): Int {
         if (draws.isEmpty()) return 0
 
-        var visible = draws.filter { frustum == null || frustum.isVisible(it.bounds) }
-        if (visible.isEmpty()) return 0
+        var visible = draws
         if (faces) {
             // Back-to-front for correct alpha blending between regions
             visible = visible.sortedByDescending { it.center.distanceToSqr(cameraPos) }
@@ -119,8 +177,10 @@ class GpuShapeBuffers private constructor(
     }
 
     override fun close() {
-        faceDraws.forEach { it.close() }
-        edgeDraws.forEach { it.close() }
+        faceDraws.values.forEach { it.close() }
+        edgeDraws.values.forEach { it.close() }
+        faceDraws.clear()
+        edgeDraws.clear()
     }
 
     companion object {
@@ -128,27 +188,11 @@ class GpuShapeBuffers private constructor(
         fun signatureOf(shape: Shape, options: Options): String =
             "${shape.color.rgb}|${options.blockSize}|${options.fillOpacity}|${options.outlineOpacity}|${options.drawMode}"
 
-        fun build(mesh: ShapeMesh, shape: Shape, options: Options): GpuShapeBuffers {
-            val faceDraws = ArrayList<RegionDraw>()
-            val edgeDraws = ArrayList<RegionDraw>()
+        /** Buffers start empty; regions upload themselves the first frame they are visible. */
+        fun create(shape: Shape, options: Options): GpuShapeBuffers =
+            GpuShapeBuffers(HashMap(), HashMap(), signatureOf(shape, options))
 
-            for (region in mesh.regions) {
-                if (options.drawMode != Options.DrawMode.EDGES) {
-                    upload(region, DefaultVertexFormat.POSITION_COLOR, PrimitiveTopology.QUADS) { pose, buffer ->
-                        RenderUtil.emitFaces(pose, buffer, region, shape, options.blockSize, options.fillOpacity)
-                    }?.let { faceDraws.add(it) }
-                }
-                if (options.drawMode != Options.DrawMode.FACES) {
-                    upload(region, DefaultVertexFormat.POSITION_COLOR_NORMAL_LINE_WIDTH, PrimitiveTopology.LINES) { pose, buffer ->
-                        RenderUtil.emitEdges(pose, buffer, region, shape, options.blockSize, options.outlineOpacity)
-                    }?.let { edgeDraws.add(it) }
-                }
-            }
-
-            return GpuShapeBuffers(faceDraws, edgeDraws, signatureOf(shape, options))
-        }
-
-        private inline fun upload(
+        private fun upload(
             region: ShapeMesh.Region,
             format: VertexFormat,
             topology: PrimitiveTopology,
@@ -168,7 +212,9 @@ class GpuShapeBuffers private constructor(
                         GpuBuffer.USAGE_VERTEX,
                         it.vertexBuffer()
                     )
-                    return RegionDraw(gpuBuffer, it.drawState().indexCount(), region.bounds, region.center)
+                    return RegionDraw(
+                        gpuBuffer, it.drawState().indexCount(), region.bounds, region.center, region.version
+                    )
                 }
             }
         }
