@@ -3,16 +3,17 @@
   "id": "phantomshapes",
   "version": "${version}",
   "name": "PhantomShapes",
-  "description": "Mod for visualizing phantom shapes like cubes and spheres in Minecraft to aid in building.",
+  "description": "Mod for visualizing phantom shapes like cubes and spheres in Minecraft to aid in building. Fork of PhantomShapes by UltimateDoge5, ported to 26.2.",
   "authors": [
-    "SnailMan"
+    "SnailMan",
+    "TTaika"
   ],
   "license": "GPL-3.0",
   "icon": "icon.png",
   "contact": {
-    "homepage": "https://modrinth.com/mod/phantomshapes",
-    "issues": "https://github.com/UltimateDoge5/PhantomShapes/issues",
-    "sources": "https://github.com/UltimateDoge5/PhantomShapes"
+    "homepage": "https://github.com/TTaika/PhantomShapes",
+    "issues": "https://github.com/TTaika/PhantomShapes/issues",
+    "sources": "https://github.com/TTaika/PhantomShapes"
   },
   "environment": "client",
   "entrypoints": {
