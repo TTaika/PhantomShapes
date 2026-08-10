@@ -3,6 +3,12 @@
 
 # Phantom Shapes Mod
 
+> **This is a fork.** Upstream [PhantomShapes](https://github.com/UltimateDoge5/PhantomShapes) by
+> [UltimateDoge5](https://github.com/UltimateDoge5) targets Minecraft 1.21.2-1.21.4 and is not
+> currently maintained. This fork ports it to **Minecraft 26.2** and optimises it for very large
+> shapes. Licensed GPL-3.0, same as the original. See [Changes in this fork](#changes-in-this-fork).
+
+
 The **Phantom Shapes Mod** for Minecraft introduces a tool for previewing 3D shapes.
 With this mod, building 3D shapes becomes an ease, thanks to the inclusion of diverse shapes like cubes, spheres,
 cylinders, and toruses.
@@ -63,3 +69,39 @@ or [Mod Menu](https://modrinth.com/mod/modmenu)
 ### Special thanks
 
 Special thanks to [kayaks00n](https://www.tumblr.com/kayaks00n) for making the icons
+## Changes in this fork
+
+Ported from Minecraft 1.21.4 to 26.2, and reworked so very large shapes stay usable.
+
+### Porting to 26.2
+
+26.2 is a large break for anything that draws in the world:
+
+- **Mappings.** 26.1 was the first unobfuscated Minecraft release and Fabric discontinued Yarn, so
+  every `net.minecraft` name moved to Mojang's own naming. Loom no longer takes a mappings
+  dependency and mod jars are no longer remapped.
+- **World rendering.** `VertexBuffer`, `GlUsage`, `Tessellator` and `RenderSystem.setShader` are
+  gone. Geometry now goes through `LevelRenderEvents` and the submit/collect pass, with blend and
+  depth state owned by the render type's pipeline. The old raw `GL11.GL_LEQUAL` call had to go as
+  well, since 26.2 can run on a Vulkan backend.
+- **GUI.** Screens moved to an extract-render-state model: `render` became `extractRenderState`,
+  `renderWidget` became `extractWidgetRenderState`, and `DrawContext` became `GuiGraphicsExtractor`.
+- **Fabric API.** `WorldRenderEvents` and `KeyBindingHelper` were removed, replaced by
+  `LevelRenderEvents` and `KeyMappingHelper`. Key mappings now need a registered category.
+- Toolchain: Loom 1.17, Gradle 9.5.1, Java 25, Kotlin 2.4.10.
+
+### Large shape performance
+
+A radius-128 sphere is about 172,000 blocks. Previously every frame re-sorted that entire list by
+camera distance and re-emitted 4.1 million vertices.
+
+- **Precomputed region mesh.** Blocks are stored as flat shape-relative floats, each with a mask of
+  which faces are not touching another phantom block, bucketed into 16-cubed regions. Interior faces
+  are skipped (about 40% fewer faces) and whole regions are frustum-culled and depth-sorted.
+- **Persistent GPU buffers.** Region geometry is uploaded to VRAM once and redrawn, so a frame costs
+  a frustum test plus one draw call per visible region. Can be turned off in the settings, and falls
+  back automatically if it ever fails.
+- **Incremental world edits.** Placing a block used to regenerate the whole shape. Shapes are now
+  tested against their real geometry, and only the affected regions are rebuilt and re-uploaded.
+- **Z-fighting.** Phantom blocks sitting against terrain shared a face plane with it and flickered;
+  geometry is inset very slightly to break the tie.
