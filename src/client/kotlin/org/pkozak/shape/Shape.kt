@@ -45,14 +45,7 @@ abstract class Shape {
         shouldRerender = true
     }
 
-    fun getIcon() = when (type) {
-        ShapeType.CUBE -> Icons.CUBE_ICON
-        ShapeType.SPHERE -> Icons.SPHERE_ICON
-        ShapeType.CYLINDER -> Icons.CYLINDER_ICON
-        ShapeType.ARCH -> Icons.ARCH_ICON
-        ShapeType.POLYGON -> Icons.POLYGON_ICON
-        ShapeType.TORUS -> Icons.TORUS_ICON
-    }
+    fun getIcon() = Companion.getIcon(type)
 
     abstract fun toJsonObject(): JsonObject
 
@@ -144,6 +137,37 @@ abstract class Shape {
                         this.rotation = rotation
                     }
                 }
+
+                ShapeType.CIRCLE -> {
+                    val radius = json["radius"].toString().toInt()
+                    val rotation = Rotation.fromString(json["rotation"].toString())
+
+                    Circle(name, color, pos, radius).apply {
+                        this.enabled = enabled
+                        this.rotation = rotation
+                    }
+                }
+
+                ShapeType.SQUARE -> {
+                    val size = json["size"].toString().toInt()
+                    val rotation = Rotation.fromString(json["rotation"].toString())
+
+                    Square(name, color, pos, size).apply {
+                        this.enabled = enabled
+                        this.rotation = rotation
+                    }
+                }
+
+                ShapeType.RECTANGLE -> {
+                    val width = json["width"].toString().toInt()
+                    val length = json["length"].toString().toInt()
+                    val rotation = Rotation.fromString(json["rotation"].toString())
+
+                    Rectangle(name, color, pos, width, length).apply {
+                        this.enabled = enabled
+                        this.rotation = rotation
+                    }
+                }
             }
         }
 
@@ -154,6 +178,9 @@ abstract class Shape {
             ShapeType.ARCH -> Icons.ARCH_ICON
             ShapeType.POLYGON -> Icons.POLYGON_ICON
             ShapeType.TORUS -> Icons.TORUS_ICON
+            ShapeType.CIRCLE -> Icons.CIRCLE_ICON
+            ShapeType.SQUARE -> Icons.SQUARE_ICON
+            ShapeType.RECTANGLE -> Icons.RECTANGLE_ICON
         }
 
         // Use this function to migrate shapes from older versions of the mod
@@ -207,5 +234,9 @@ abstract class Shape {
 }
 
 enum class ShapeType {
-    CUBE, SPHERE, CYLINDER, ARCH, POLYGON, TORUS
+    CUBE, SPHERE, CYLINDER, ARCH, POLYGON, TORUS, CIRCLE, SQUARE, RECTANGLE;
+
+    /** The name of the type as shown in the UI, e.g. `Rectangle` */
+    val displayName: String
+        get() = name.lowercase().replaceFirstChar { it.uppercase() }
 }

@@ -73,6 +73,22 @@ class ShapeInputGenerator(private val textRenderer: TextRenderer) {
                 })
                 addRotationInputs()
             }
+
+            ShapeType.CIRCLE -> {
+                elements.add(ShapePropertyInput(textRenderer, "Radius", "5"))
+                addRotationInputs()
+            }
+
+            ShapeType.SQUARE -> {
+                elements.add(ShapePropertyInput(textRenderer, "Side", "5"))
+                addRotationInputs()
+            }
+
+            ShapeType.RECTANGLE -> {
+                elements.add(ShapePropertyInput(textRenderer, "Width", "5").apply { label = "Sides" })
+                elements.add(ShapePropertyInput(textRenderer, "Length", "3").apply { label = null })
+                addRotationInputs()
+            }
         }
 
         // If there are rotation inputs, make sure they are in the next row, by making the last element of the first row take up more columns
@@ -254,6 +270,39 @@ class ShapeInputGenerator(private val textRenderer: TextRenderer) {
                 })
                 addRotationListeners(editedShape)
             }
+
+            ShapeType.CIRCLE -> {
+                elements[0].setValue((editedShape as Circle).radius.toString())
+                elements[0].setChangedListener(fun(radius: String) {
+                    editedShape.radius = radius.toInt()
+                    editedShape.shouldRerender = true
+                })
+                addRotationListeners(editedShape)
+            }
+
+            ShapeType.SQUARE -> {
+                elements[0].setValue((editedShape as Square).size.toString())
+                elements[0].setChangedListener(fun(size: String) {
+                    editedShape.size = size.toInt()
+                    editedShape.shouldRerender = true
+                })
+                addRotationListeners(editedShape)
+            }
+
+            ShapeType.RECTANGLE -> {
+                elements[0].setValue((editedShape as Rectangle).width.toString())
+                elements[0].setChangedListener(fun(width: String) {
+                    editedShape.width = width.toInt()
+                    editedShape.shouldRerender = true
+                })
+
+                elements[1].setValue(editedShape.length.toString())
+                elements[1].setChangedListener(fun(length: String) {
+                    editedShape.length = length.toInt()
+                    editedShape.shouldRerender = true
+                })
+                addRotationListeners(editedShape)
+            }
         }
 
         return grid
@@ -309,6 +358,26 @@ class ShapeInputGenerator(private val textRenderer: TextRenderer) {
                 val minorRadius = elements[1].getValue().toInt()
                 (shape as Torus).radius = radius
                 shape.minorRadius = minorRadius
+                return shape
+            }
+
+            ShapeType.CIRCLE -> {
+                val radius = elements[0].getValue().toInt()
+                (shape as Circle).radius = radius
+                return shape
+            }
+
+            ShapeType.SQUARE -> {
+                val size = elements[0].getValue().toInt()
+                (shape as Square).size = size
+                return shape
+            }
+
+            ShapeType.RECTANGLE -> {
+                val width = elements[0].getValue().toInt()
+                val length = elements[1].getValue().toInt()
+                (shape as Rectangle).width = width
+                shape.length = length
                 return shape
             }
         }

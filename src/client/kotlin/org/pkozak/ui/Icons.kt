@@ -12,6 +12,9 @@ class Icons {
         val ARCH_ICON: Identifier = Identifier.of("phantomshapes", "arch")
         val POLYGON_ICON: Identifier = Identifier.of("phantomshapes", "polygon")
         val TORUS_ICON: Identifier = Identifier.of("phantomshapes", "torus")
+        val CIRCLE_ICON: Identifier = Identifier.of("phantomshapes", "circle")
+        val SQUARE_ICON: Identifier = Identifier.of("phantomshapes", "square")
+        val RECTANGLE_ICON: Identifier = Identifier.of("phantomshapes", "rectangle")
         val PIN_ICON: Identifier = Identifier.of("phantomshapes", "pin")
 //        val DELETE_ICON = Identifier.of("phantomshapes", "delete")
     }

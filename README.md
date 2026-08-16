@@ -21,6 +21,12 @@ an [issue](https://github.com/UltimateDoge5/PhantomShapes/issues).
 - Arches
 - Polygons
 - Toruses
+- Circles
+- Squares
+- Rectangles
+
+Circles, squares and rectangles are flat outlines, drawn on a single layer. Rotate them to stand them up as walls or
+windows.
 
 #### Rotating Shapes
 
