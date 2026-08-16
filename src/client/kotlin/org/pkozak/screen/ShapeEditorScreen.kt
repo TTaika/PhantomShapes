@@ -118,38 +118,10 @@ class ShapeEditorScreen(private val parent: ShapesScreen, private val editedShap
             .icon(Icons.PIN_ICON)
             .build()
 
-        shapeTypeInput = Button.builder(Component.literal("Cube")) {
-            when (shapeTypeInput!!.message.string.lowercase()) {
-                "cube" -> {
-                    shapeTypeInput!!.message = Component.literal("Sphere")
-                    shapeType = ShapeType.SPHERE
-                }
-
-                "sphere" -> {
-                    shapeTypeInput!!.message = Component.literal("Cylinder")
-                    shapeType = ShapeType.CYLINDER
-                }
-
-                "cylinder" -> {
-                    shapeTypeInput!!.message = Component.literal("Arch")
-                    shapeType = ShapeType.ARCH
-                }
-
-                "arch" -> {
-                    shapeTypeInput!!.message = Component.literal("Polygon")
-                    shapeType = ShapeType.POLYGON
-                }
-
-                "polygon" -> {
-                    shapeTypeInput!!.message = Component.literal("Torus")
-                    shapeType = ShapeType.TORUS
-                }
-
-                "torus" -> {
-                    shapeTypeInput!!.message = Component.literal("Cube")
-                    shapeType = ShapeType.CUBE
-                }
-            }
+        shapeTypeInput = Button.builder(Component.literal(shapeType.displayName)) {
+            // Cycle through the shape types, wrapping around to the first one
+            shapeType = ShapeType.entries[(shapeType.ordinal + 1) % ShapeType.entries.size]
+            shapeTypeInput!!.message = Component.literal(shapeType.displayName)
 
             shapePropertiesGenerator!!.shapeType = shapeType
             drawShapePropertiesInputs()
@@ -170,7 +142,7 @@ class ShapeEditorScreen(private val parent: ShapesScreen, private val editedShap
             blueInput!!.value = editedShape.color.blue.toString()
 
             shapeType = editedShape.type
-            shapeTypeInput!!.message = Component.literal(shapeType.name.uppercase())
+            shapeTypeInput!!.message = Component.literal(shapeType.displayName)
             shapeTypeInput!!.active = false
 
             // Name change listener
@@ -373,6 +345,21 @@ class ShapeEditorScreen(private val parent: ShapesScreen, private val editedShap
 
             ShapeType.TORUS -> {
                 val shape = shapePropertiesGenerator!!.getShapeProperties(Torus(name, color, pos, 1, 1))
+                parent.addShape(shape)
+            }
+
+            ShapeType.CIRCLE -> {
+                val shape = shapePropertiesGenerator!!.getShapeProperties(Circle(name, color, pos, 1))
+                parent.addShape(shape)
+            }
+
+            ShapeType.SQUARE -> {
+                val shape = shapePropertiesGenerator!!.getShapeProperties(Square(name, color, pos, 1))
+                parent.addShape(shape)
+            }
+
+            ShapeType.RECTANGLE -> {
+                val shape = shapePropertiesGenerator!!.getShapeProperties(Rectangle(name, color, pos, 1, 1))
                 parent.addShape(shape)
             }
         }
