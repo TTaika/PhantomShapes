@@ -1,6 +1,8 @@
 <a href="https://modrinth.com/mod/phantomshapes"><img src="https://raw.githubusercontent.com/Suiranoil/badges/main/assets/minecraft/platform/modrinth/mini/badge.svg" alt="Modrinth" height="32"></a>
 ![Example use of the arch shape](https://cdn.modrinth.com/data/TLvlCunx/images/02e31b8b5dc5b52f8fe67b268de6b24dbe03d8a1.webp)
 
+**This version is heavily opimized**
+
 # Phantom Shapes Mod
 
 The **Phantom Shapes Mod** for Minecraft introduces a tool for previewing 3D shapes.
